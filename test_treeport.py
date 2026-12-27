@@ -127,6 +127,48 @@ class IndexChecks(unittest.TestCase):
         self.stage(b"file", b"2")
         self.cli(2)
 
+    def link(self, name):
+        blob = self.git("hash-object", "-w", "--stdin", data=b"real.md")
+        self.git("update-index", "-z", "--index-info",
+                 data=b"120000 " + blob + b"\t" + name + b"\0")
+
+    def test_link_checkout(self):
+        self.git("config", "core.symlinks", "false")
+        self.stage(b"real.md")
+        self.stage(b"guide.md")
+        base = self.git("write-tree").decode()
+        self.link(b"guide.md")
+        self.git("checkout-index", "-a")
+        guide = self.repo / "guide.md"
+        self.assertFalse(guide.is_symlink())
+        self.assertEqual(guide.read_bytes(), b"real.md")
+        self.assertEqual(self.cli(0), [])
+        self.assertEqual(self.cli(1, "--report-symlinks", "--base", base),
+                         [dict(rule="symlink", path="guide.md", other=None)])
+        same = self.git("write-tree").decode()
+        self.assertEqual(self.cli(0, "--report-symlinks", "--base", same), [])
+
+    def test_bare_links(self):
+        bare = self.repo / "bare.git"
+        self.git("init", "--bare", "-q", bare)
+        blob = self.git("-C", bare, "hash-object", "-w", "--stdin", data=b"real.md")
+        tree = self.git("-C", bare, "mktree", "-z",
+                        data=b"120000 blob " + blob + b"\ta\tb\0").decode()
+        cmd = [sys.executable, str(Path(__file__).with_name("treeport.py")),
+               "-C", bare, tree, "--report-symlinks", "--json"]
+        result = subprocess.run(cmd, capture_output=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            dict(rule=rule, path="a\tb", other=None)
+            for rule in ("illegal", "symlink")])
+
+    def test_link_encoding(self):
+        self.link(b"bad\xff")
+        self.cli(2, "--report-symlinks")
+        rows = self.cli(1, "--report-symlinks", "--report-non-utf8")
+        self.assertEqual([r["rule"] for r in rows], ["non-utf8", "symlink"])
+        self.assertEqual([r["path_hex"] for r in rows], ["626164ff"] * 2)
+
     def test_target_and_length(self):
         self.cli(2, "HEAD")
         self.stage(b"long")

@@ -20,6 +20,27 @@ Exit 0 means no findings, 1 means review findings, 2 means usage or read failure
 - alias uses NFC and Unicode case folding. This conservative heuristic can differ from a specific filesystem.
 - component-length flags over 255 UTF-16 units. With --root, legacy-length flags paths at or above 260 units including the supplied folder. Long path support varies.
 
+## Find links that may become text files
+
+With [core.symlinks=false](https://git-scm.com/docs/git-config#Documentation/git-config.txt-coresymlinks),
+Git checks out a symbolic link as a plain file containing the target path.
+For instance, a plugin expecting Markdown might receive only the text
+`../shared/guide.md`. To review these paths before checkout or commit, run
+
+```sh
+python treeport.py -C sample --report-symlinks HEAD
+python treeport.py -C sample --index --report-symlinks --base HEAD --json
+```
+
+The first command reports every Git mode 120000 entry as a `symlink`
+finding in addition to the usual checks. The second flags new links
+in the index, including regular files converted to links at the same
+path. An existing link whose target changes is suppressed by the baseline.
+The scan uses recorded modes regardless of local configuration. It never
+follows links or checks target contents. If plain-file checkouts matter,
+consider distributing copies in your release bundle. The rule is off
+by default. Submodules do not count as symbolic links.
+
 ## Mixed filename encodings
 
 By default an invalid UTF-8 path stops the scan with exit 2. To locate
@@ -33,7 +54,9 @@ Each undecodable path produces one `non-utf8` finding. For example,
 `{"rule":"non-utf8","path":"a\\xff","other":null,"path_hex":"61ff"}`.
 Use `bytes.fromhex(row["path_hex"])` in Python for the exact Git path.
 The display string can resemble a literal backslash escape. No encoding
-is guessed. Other rules skip the entire undecodable path. These findings
+is guessed. Name checks skip the entire undecodable path. With
+`--report-symlinks`, a link still gets a separate finding with path_hex.
+These findings
 use exit 1 and participate in --base comparisons by exact bytes.
 
 ## Check before committing
