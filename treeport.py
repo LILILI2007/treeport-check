@@ -1,6 +1,7 @@
 """Inspect Git paths before checkout."""
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -38,7 +39,9 @@ def inspect(paths, root=None):
 
 def read_tree(repo, rev):
     raw = subprocess.check_output(["git", "-C", repo, "ls-tree", "-rz", "--name-only",
-                                   "--full-tree", "--end-of-options", rev])
+                                   "--full-tree", "--end-of-options", rev],
+                                  env=dict(os.environ, GIT_NO_LAZY_FETCH="1"),
+                                  stderr=subprocess.PIPE)
     return [x.decode("utf8") for x in raw.split(b"\0") if x]
 
 
@@ -52,10 +55,14 @@ def main():
     args = parser.parse_args()
     try:
         rows = inspect(read_tree(args.repo, args.revision), args.root)
-        if args.base:
+        if args.base is not None:
             old = {tuple(x.items()) for x in inspect(read_tree(args.repo, args.base), args.root)}
             rows = [x for x in rows if tuple(x.items()) not in old]
-    except (OSError, subprocess.CalledProcessError, UnicodeError) as exc:
+    except subprocess.CalledProcessError as exc:
+        print("Cannot read Git tree:", ascii(exc.stderr.decode("utf8", "replace").strip()),
+              file=sys.stderr)
+        return 2
+    except (OSError, UnicodeError) as exc:
         print("Cannot read Git tree:", ascii(str(exc)), file=sys.stderr)
         return 2
     if args.json:

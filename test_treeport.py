@@ -23,6 +23,13 @@ class Checks(unittest.TestCase):
 
     def test_length(self):
         self.assertEqual(len(inspect(["😀"*128], "C:/tmp")), 2)
+        self.assertEqual(inspect(["a"*255], "C:/t"), [
+            dict(rule="legacy-length", path="a"*255, other=None)])
+        self.assertFalse(inspect(["a"*254], "C:/t/"))
+
+    def test_parent_once(self):
+        self.assertEqual(inspect(["bad:/a", "bad:/b"]), [
+            dict(rule="illegal", path="bad:", other=None)])
 
     def test_bare(self):
         with tempfile.TemporaryDirectory() as repo:
@@ -43,6 +50,10 @@ class Checks(unittest.TestCase):
             self.assertEqual(run(new,"--base",new).returncode,0)
             self.assertEqual(run("--","--help").returncode,2)
             self.assertEqual(run("missing").returncode,2)
+            self.assertEqual(run(new, "--base", "").returncode, 2)
+            invalid = run(tree(b"bad\xff"))
+            self.assertEqual(invalid.returncode, 2)
+            self.assertEqual(invalid.stdout, b"")
 
 
 if __name__ == "__main__":

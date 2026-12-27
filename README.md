@@ -1,10 +1,10 @@
 # Treeport Check
 
-Audit a Git revision for Windows checkout risks, even in a bare repository or after checkout failed. Compare two snapshots to isolate new findings without installing hooks. No network calls or file edits by the script.
+Audit a Git revision for Windows checkout risks, even in a bare repository or after checkout failed. Compare two snapshots to isolate new findings without installing hooks. The scanner reads Git trees without writing files. It requests that Git disable lazy fetching. Use a complete local clone for offline work.
 
 ## Install and run
 
-Use Python 3.9+ and modern Git on PATH (tested with Git 2.54 on Windows). Copy treeport.py into a tools directory. No pip packages required. From that directory run
+Use Python 3.9+ and modern Git on PATH (tested with Git 2.54 on Windows). Download and extract the source archive from Releases. Copy treeport.py into a tools directory. No pip packages required. From that directory run
 
 ```sh
 git clone --no-checkout https://github.com/octocat/Hello-World.git sample
