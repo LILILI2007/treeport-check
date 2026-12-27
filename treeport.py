@@ -37,12 +37,30 @@ def inspect(paths, root=None):
     return [dict(rule=r, path=p, other=o) for r,p,o in sorted(set(findings))]
 
 
-def read_tree(repo, rev):
+def tree_paths(repo, rev):
     raw = subprocess.check_output(["git", "-C", repo, "ls-tree", "-rz", "--name-only",
                                    "--full-tree", "--end-of-options", rev],
                                   env=dict(os.environ, GIT_NO_LAZY_FETCH="1"),
                                   stderr=subprocess.PIPE)
-    return [x.decode("utf8") for x in raw.split(b"\0") if x]
+    return [x for x in raw.split(b"\0") if x]
+
+
+def read_tree(repo, rev):
+    return [x.decode("utf8") for x in tree_paths(repo, rev)]
+
+
+def scan(repo, rev, root, report_non_utf8):
+    if not report_non_utf8:
+        return inspect(read_tree(repo, rev), root)
+    paths = []
+    invalid = []
+    for raw in tree_paths(repo, rev):
+        try:
+            paths.append(raw.decode("utf8"))
+        except UnicodeDecodeError:
+            invalid.append(dict(rule="non-utf8", path=raw.decode("utf8", "backslashreplace"),
+                                other=None, path_hex=raw.hex()))
+    return inspect(paths, root) + invalid
 
 
 def main():
@@ -52,11 +70,13 @@ def main():
     parser.add_argument("--base", help="only report findings absent in this revision")
     parser.add_argument("--root", help="planned Windows checkout folder for legacy length checks")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--report-non-utf8", action="store_true",
+                        help="report undecodable paths with exact bytes and check the rest")
     args = parser.parse_args()
     try:
-        rows = inspect(read_tree(args.repo, args.revision), args.root)
+        rows = scan(args.repo, args.revision, args.root, args.report_non_utf8)
         if args.base is not None:
-            old = {tuple(x.items()) for x in inspect(read_tree(args.repo, args.base), args.root)}
+            old = {tuple(x.items()) for x in scan(args.repo, args.base, args.root, args.report_non_utf8)}
             rows = [x for x in rows if tuple(x.items()) not in old]
     except subprocess.CalledProcessError as exc:
         print("Cannot read Git tree:", ascii(exc.stderr.decode("utf8", "replace").strip()),
@@ -69,7 +89,10 @@ def main():
         print(json.dumps(rows))
     else:
         for row in rows:
-            print(row["rule"], ascii(row["path"]), "vs " + ascii(row["other"]) if row["other"] else "")
+            detail = "vs " + ascii(row["other"]) if row["other"] else ""
+            if "path_hex" in row:
+                detail = "hex=" + row["path_hex"]
+            print(row["rule"], ascii(row["path"]), detail)
         print(len(rows), "finding(s)")
     return int(bool(rows))
 

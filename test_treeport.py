@@ -55,6 +55,32 @@ class Checks(unittest.TestCase):
             self.assertEqual(invalid.returncode, 2)
             self.assertEqual(invalid.stdout, b"")
 
+    def test_mixed_bytes(self):
+        with tempfile.TemporaryDirectory() as repo:
+            def git(*args, data=b""):
+                return subprocess.check_output(["git", "-C", repo, *args], input=data).strip()
+            git("init", "--bare", "-q")
+            blob = git("hash-object", "-w", "--stdin")
+
+            def tree(*paths):
+                entries = [b"100644 blob " + blob + b"\t" + path + b"\0" for path in paths]
+                return git("mktree", "-z", data=b"".join(entries)).decode()
+
+            old = tree(b"a\xff")
+            new = tree(b"a\xff", b"a\xfe\n", b"aux", b"a\\xff")
+            cmd = [sys.executable, str(Path(__file__).with_name("treeport.py")),
+                   "-C", repo, "--report-non-utf8", new]
+            proc = subprocess.run(cmd + ["--json", "--base", old], capture_output=True)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            rows = json.loads(proc.stdout)
+            self.assertEqual([row["rule"] for row in rows], ["device", "illegal", "non-utf8"])
+            self.assertEqual(bytes.fromhex(rows[-1]["path_hex"]), b"a\xfe\n")
+            text = subprocess.run(cmd, capture_output=True)
+            self.assertIn(b"hex=61ff", text.stdout)
+            self.assertIn(b"hex=61fe0a", text.stdout)
+            self.assertEqual(len(text.stdout.splitlines()), 5)
+            self.assertEqual(subprocess.run(cmd + ["--base", new], capture_output=True).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

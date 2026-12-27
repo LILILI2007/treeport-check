@@ -20,6 +20,22 @@ Exit 0 means no findings, 1 means review findings, 2 means usage or read failure
 - alias uses NFC and Unicode case folding. This conservative heuristic can differ from a specific filesystem.
 - component-length flags over 255 UTF-16 units. With --root, legacy-length flags paths at or above 260 units including the supplied folder. Long path support varies.
 
-Checks committed tree entries only. No submodule traversal, working tree checks or automatic renames. Requires UTF-8 paths. Loads paths in memory. A clean result cannot guarantee checkout on every filesystem.
+## Mixed filename encodings
+
+By default an invalid UTF-8 path stops the scan with exit 2. To locate
+such entries while continuing to check UTF-8 names, run
+
+```sh
+python treeport.py -C sample --report-non-utf8 --json HEAD
+```
+
+Each undecodable path produces one `non-utf8` finding. For example,
+`{"rule":"non-utf8","path":"a\\xff","other":null,"path_hex":"61ff"}`.
+Use `bytes.fromhex(row["path_hex"])` in Python for the exact Git path.
+The display string can resemble a literal backslash escape. No encoding
+is guessed. Other rules skip the entire undecodable path. These findings
+use exit 1 and participate in --base comparisons by exact bytes.
+
+Checks committed tree entries only. No submodule traversal, working tree checks or automatic renames. Loads paths in memory. A clean result cannot guarantee checkout on every filesystem.
 
 Run `python -m unittest -v` in the source directory to test, including a temporary bare Git repository with Windows-incompatible paths.
