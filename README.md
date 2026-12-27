@@ -36,6 +36,29 @@ The display string can resemble a literal backslash escape. No encoding
 is guessed. Other rules skip the entire undecodable path. These findings
 use exit 1 and participate in --base comparisons by exact bytes.
 
-Checks committed tree entries only. No submodule traversal, working tree checks or automatic renames. Loads paths in memory. A clean result cannot guarantee checkout on every filesystem.
+## Check before committing
+
+Run `python treeport.py -C sample --index` to scan every indexed path
+including existing names outside the current subdirectory. This works
+before the first commit. In an existing repo, add `--base HEAD` to
+ignore unchanged findings. For example, adding `docs/new.md` beside
+an existing `Docs/intro.md` introduces a directory alias.
+
+For a Git pre-commit hook, put the script at `tools/treeport.py` in
+the project and run this from an executable hook in the hooks directory
+(preserve any existing checks).
+
+```sh
+#!/bin/sh
+python tools/treeport.py --index || exit $?
+```
+
+Use the Python command available on your PATH. Index mode requires
+a working tree, rejects unmerged entries with exit 2 and accepts no
+target revision. It includes intent-to-add entries, so it can report
+paths that will be omitted from the commit. It does not inspect
+untracked files or unstaged edits.
+
+No submodule traversal or automatic renames. Loads paths in memory. A clean result cannot guarantee checkout on every filesystem.
 
 Run `python -m unittest -v` in the source directory to test, including a temporary bare Git repository with Windows-incompatible paths.

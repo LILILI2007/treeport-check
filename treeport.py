@@ -38,6 +38,23 @@ def inspect(paths, root=None):
 
 
 def tree_paths(repo, rev):
+    if rev is None:
+        def git(*args):
+            return subprocess.check_output(["git", "-C", repo, *args],
+                                           env=dict(os.environ, GIT_NO_LAZY_FETCH="1"),
+                                           stderr=subprocess.PIPE)
+
+        if git("rev-parse", "--is-inside-work-tree").strip() != b"true":
+            raise ValueError("--index requires a working tree")
+        paths = []
+        for entry in git("--no-literal-pathspecs", "ls-files", "--stage", "--full-name",
+                         "-z", "--", ":/").split(b"\0"):
+            if entry:
+                header, path = entry.split(b"\t", 1)
+                if not header.endswith(b" 0"):
+                    raise ValueError("resolve index conflicts before scanning")
+                paths.append(path)
+        return paths
     raw = subprocess.check_output(["git", "-C", repo, "ls-tree", "-rz", "--name-only",
                                    "--full-tree", "--end-of-options", rev],
                                   env=dict(os.environ, GIT_NO_LAZY_FETCH="1"),
@@ -65,7 +82,8 @@ def scan(repo, rev, root, report_non_utf8):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("revision", nargs="?", default="HEAD")
+    parser.add_argument("revision", nargs="?")
+    parser.add_argument("--index", action="store_true", help="inspect the complete Git index")
     parser.add_argument("-C", "--repo", default=".")
     parser.add_argument("--base", help="only report findings absent in this revision")
     parser.add_argument("--root", help="planned Windows checkout folder for legacy length checks")
@@ -73,8 +91,13 @@ def main():
     parser.add_argument("--report-non-utf8", action="store_true",
                         help="report undecodable paths with exact bytes and check the rest")
     args = parser.parse_args()
+    if args.index and args.revision is not None:
+        parser.error("--index cannot be combined with a target revision")
+    target = args.revision
+    if target is None and not args.index:
+        target = "HEAD"
     try:
-        rows = scan(args.repo, args.revision, args.root, args.report_non_utf8)
+        rows = scan(args.repo, target, args.root, args.report_non_utf8)
         if args.base is not None:
             old = {tuple(x.items()) for x in scan(args.repo, args.base, args.root, args.report_non_utf8)}
             rows = [x for x in rows if tuple(x.items()) not in old]
@@ -82,7 +105,7 @@ def main():
         print("Cannot read Git tree:", ascii(exc.stderr.decode("utf8", "replace").strip()),
               file=sys.stderr)
         return 2
-    except (OSError, UnicodeError) as exc:
+    except (OSError, ValueError) as exc:
         print("Cannot read Git tree:", ascii(str(exc)), file=sys.stderr)
         return 2
     if args.json:

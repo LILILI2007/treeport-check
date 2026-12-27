@@ -50,6 +50,7 @@ class Checks(unittest.TestCase):
             self.assertEqual(run(new,"--base",new).returncode,0)
             self.assertEqual(run("--","--help").returncode,2)
             self.assertEqual(run("missing").returncode,2)
+            self.assertEqual(run("--index").returncode, 2)
             self.assertEqual(run(new, "--base", "").returncode, 2)
             invalid = run(tree(b"bad\xff"))
             self.assertEqual(invalid.returncode, 2)
@@ -80,6 +81,56 @@ class Checks(unittest.TestCase):
             self.assertIn(b"hex=61fe0a", text.stdout)
             self.assertEqual(len(text.stdout.splitlines()), 5)
             self.assertEqual(subprocess.run(cmd + ["--base", new], capture_output=True).returncode, 0)
+
+
+class IndexChecks(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        (self.repo / "sub").mkdir()
+        self.git("init", "-q")
+        self.git("config", "core.ignorecase", "false")
+        self.blob = self.git("hash-object", "-w", "--stdin")
+
+    def git(self, *args, data=b""):
+        return subprocess.check_output(["git", "-C", self.repo, *args], input=data).strip()
+
+    def stage(self, name, stage=b"0"):
+        self.git("update-index", "-z", "--index-info",
+                 data=b"100644 " + self.blob + b" " + stage + b"\t" + name + b"\0")
+
+    def cli(self, code, *args):
+        cmd = [sys.executable, str(Path(__file__).with_name("treeport.py")),
+               "-C", self.repo / "sub", "--index", "--json", *args]
+        result = subprocess.run(cmd, capture_output=True)
+        self.assertEqual(result.returncode, code, result.stderr)
+        if code == 2:
+            self.assertFalse(result.stdout)
+        else:
+            return json.loads(result.stdout)
+
+    def test_unborn_and_whole_index(self):
+        self.assertEqual(self.cli(0), [])
+        self.stage(b"Docs/a")
+        base = self.git("write-tree").decode()
+        self.stage(b"docs/b")
+        index = self.repo / ".git" / "index"
+        before = index.read_bytes()
+        self.assertEqual(self.cli(1, "--base", base),
+                         [dict(rule="alias", path="docs", other="Docs")])
+        self.assertEqual(index.read_bytes(), before)
+        self.git("update-index", "--force-remove", "--", "docs/b")
+        self.assertEqual(self.cli(0), [])
+
+    def test_unmerged(self):
+        self.stage(b"file", b"2")
+        self.cli(2)
+
+    def test_target_and_length(self):
+        self.cli(2, "HEAD")
+        self.stage(b"long")
+        self.assertEqual(self.cli(1, "--root", "x"*256)[0]["rule"], "legacy-length")
 
 
 if __name__ == "__main__":
