@@ -27,6 +27,24 @@ class Checks(unittest.TestCase):
             dict(rule="legacy-length", path="a"*255, other=None)])
         self.assertFalse(inspect(["a"*254], "C:/t/"))
 
+    def test_directory_limit(self):
+        folder = "d" * 243
+        self.assertFalse(inspect([folder[:-1]+"/x"], "C:/t"))
+        self.assertFalse(inspect([folder], "C:/t"))
+        self.assertFalse(inspect([folder+"/x"]))
+        self.assertEqual(inspect([folder+"/x", folder+"/y"], "C:/t/"), [
+            dict(rule="legacy-directory-length", path=folder, other=None)])
+
+    def test_directory_utf16(self):
+        folder = "😀" * 121
+        self.assertFalse(inspect([folder+"/x"], "C:/t"))
+        self.assertEqual(inspect([folder+"/x"], "C:\\tt\\")[0]["path"], folder)
+
+    def test_gitlink_directory_limit(self):
+        folder = "d" * 243
+        self.assertEqual(inspect([folder], "C:/t", {folder}), [
+            dict(rule="legacy-directory-length", path=folder, other=None)])
+
     def test_parent_once(self):
         self.assertEqual(inspect(["bad:/a", "bad:/b"]), [
             dict(rule="illegal", path="bad:", other=None)])
@@ -43,6 +61,13 @@ class Checks(unittest.TestCase):
                 return subprocess.run([sys.executable,str(Path(__file__).with_name("treeport.py")),
                                        "-C",repo,"--json",*args],capture_output=True)
             old = tree(b"aux")
+            folder = "d" * 243
+            module = git("mktree", "-z", data=b"160000 commit " + b"1"*len(blob)
+                         + b"\t" + folder.encode() + b"\0").decode()
+            result = run(module, "--root", "C:/t", "--base", tree(folder.encode()))
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(json.loads(result.stdout), [
+                dict(rule="legacy-directory-length", path=folder, other=None)])
             new = tree(b"aux",b"bad:name")
             result = run(new,"--base",old)
             self.assertEqual(result.returncode,1,result.stderr)

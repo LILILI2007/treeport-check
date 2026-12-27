@@ -20,6 +20,15 @@ Exit 0 means no findings, 1 means review findings, 2 means usage or read failure
 - alias uses NFC and Unicode case folding. This conservative heuristic can differ from a specific filesystem.
 - component-length flags over 255 UTF-16 units. With --root, legacy-length flags paths at or above 260 units including the supplied folder. Long path support varies.
 
+With `--root`, `legacy-directory-length` reports each directory (including
+submodule paths) at or above 248 UTF-16 units. For example, a 248-unit
+directory plus `/x` is below the file limit but can still fail during
+directory creation. Supply an absolute, normalized checkout root.
+These checks model a fresh checkout with Git for Windows and
+`core.longpaths=false`. Try a shorter root or review the
+[Git for Windows FAQ](https://github.com/git-for-windows/git-for-windows.github.io/blob/main/content/faq.md)
+for long path support. Other tools can have different limits.
+
 ## Find links that may become text files
 
 With [core.symlinks=false](https://git-scm.com/docs/git-config#Documentation/git-config.txt-coresymlinks),

@@ -10,13 +10,20 @@ import unicodedata
 DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])", re.I)
 
 
-def inspect(paths, root=None):
+def inspect(paths, root=None, directory_entries=()):
     seen = {}
     findings = []
+    base = root.rstrip("/\\") + "/" if root else ""
+    checked_dirs = set()
     for path in sorted(set(paths)):
         parts = path.split("/")
         for i, name in enumerate(parts):
             prefix = "/".join(parts[:i+1])
+            if base and (i < len(parts) - 1 or prefix in directory_entries):
+                if prefix not in checked_dirs:
+                    checked_dirs.add(prefix)
+                    if len((base + prefix).encode("utf-16-le", "surrogatepass")) >= 496:
+                        findings.append(("legacy-directory-length", prefix, None))
             key = unicodedata.normalize("NFC", prefix).casefold()
             if key in seen:
                 if prefix != seen[key]:
@@ -32,7 +39,7 @@ def inspect(paths, root=None):
                 findings.append(("illegal", prefix, None))
             if len(name.encode("utf-16-le", "surrogatepass")) > 510:
                 findings.append(("component-length", prefix, None))
-        if root and len((root.rstrip("/\\") + "/" + path).encode("utf-16-le", "surrogatepass")) >= 520:
+        if base and len((base + path).encode("utf-16-le", "surrogatepass")) >= 520:
             findings.append(("legacy-length", path, None))
     return [dict(rule=r, path=p, other=o) for r,p,o in sorted(set(findings))]
 
@@ -132,6 +139,7 @@ def scan(repo, rev, root, report_non_utf8, report_symlinks=False, check_gitlinks
     links = []
     blob = None
     gitlinks = set()
+    directories = set()
     for mode, raw, oid in tree_entries(repo, rev):
         if check_gitlinks:
             if raw == b".gitmodules":
@@ -152,9 +160,11 @@ def scan(repo, rev, root, report_non_utf8, report_symlinks=False, check_gitlinks
                 links.append(dict(invalid[-1], rule="symlink"))
             continue
         paths.append(path)
+        if mode == b"160000":
+            directories.add(path)
         if link:
             links.append(dict(rule="symlink", path=path, other=None))
-    rows = inspect(paths, root) + invalid + links
+    rows = inspect(paths, root, directories) + invalid + links
     if check_gitlinks:
         rows.extend(module_checks(repo, blob, gitlinks, report_non_utf8))
     return rows
