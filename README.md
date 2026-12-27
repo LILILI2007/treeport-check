@@ -41,6 +41,37 @@ follows links or checks target contents. If plain-file checkouts matter,
 consider distributing copies in your release bundle. The rule is off
 by default. Submodules do not count as symbolic links.
 
+## Catch accidentally embedded repositories
+
+Adding a nested repository can record only its commit (mode 160000,
+also called a gitlink). A fresh clone then lacks the files, and without
+a [submodule mapping](https://git-scm.com/docs/gitmodules) Git cannot
+initialize that path. Check the staged snapshot or a committed tree:
+
+```sh
+python treeport.py -C sample --index --check-gitlinks
+python treeport.py -C sample --check-gitlinks --base HEAD~1 HEAD --json
+```
+
+The check reads the exact root `.gitmodules` blob from the snapshot with
+`git config --no-includes`. Unstaged edits cannot repair a staged finding.
+It compares paths byte for byte and reports:
+
+- `unmapped-gitlink` for a nested repository without a declared path.
+  Decide whether to use a submodule or track the files directly. For
+  a submodule, stage its path and URL in .gitmodules with the gitlink.
+- `stale-module-path` for a declaration without a corresponding gitlink.
+- `duplicate-module-path` for a path used more than once.
+- `missing-module-url` for an absent or blank URL. A section without
+  a usable path gets `missing-module-path` against .gitmodules.
+- `multiple-module-paths` or `multiple-module-urls` for repeated keys.
+
+Identical rule/path pairs collapse into one finding. A malformed config
+or unreadable blob causes exit 2. URLs are not printed or tested. The
+check does not fetch submodules, verify commit availability, validate
+URL syntax, or inspect nested repositories. It cannot detect stale
+configuration in a runner's previous checkout.
+
 ## Mixed filename encodings
 
 By default an invalid UTF-8 path stops the scan with exit 2. To locate

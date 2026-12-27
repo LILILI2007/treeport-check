@@ -127,6 +127,63 @@ class IndexChecks(unittest.TestCase):
         self.stage(b"file", b"2")
         self.cli(2)
 
+    def gitlink(self):
+        self.git("update-index", "--add", "--cacheinfo",
+                 "160000," + "1" * len(self.blob) + ",vendor/lib one")
+
+    def modules(self, content):
+        (self.repo / ".gitmodules").write_bytes(content)
+        self.git("add", ".gitmodules")
+
+    def test_gitlink_snapshot(self):
+        self.gitlink()
+        self.assertEqual(self.cli(0), [])
+        missing = self.git("write-tree").decode()
+        self.assertEqual(self.cli(1, "--check-gitlinks"),
+                         [dict(rule="unmapped-gitlink", path="vendor/lib one", other=None)])
+        self.assertEqual(self.cli(0, "--check-gitlinks", "--base", missing), [])
+        self.modules(b'[submodule "custom.name"]\npath = "vendor/lib one"\nurl = ../private.git\n')
+        (self.repo / ".gitmodules").write_bytes(b"broken")
+        self.assertEqual(self.cli(0, "--check-gitlinks"), [])
+        valid = self.git("write-tree").decode()
+        self.git("update-index", "--force-remove", "--", ".gitmodules")
+        self.assertEqual(self.cli(1, "--check-gitlinks", "--base", valid)[0]["rule"],
+                         "unmapped-gitlink")
+
+    def test_gitlink_invalid_config(self):
+        self.modules(b'[submodule "bad"]\nurl = private-value\n')
+        self.assertEqual(self.cli(1, "--check-gitlinks"),
+                         [dict(rule="missing-module-path", path=".gitmodules", other=None)])
+        self.modules(b'[submodule "bad"]\nurl = "unterminated\n')
+        self.cli(2, "--check-gitlinks")
+
+    def test_gitlink_duplicates(self):
+        self.gitlink()
+        self.modules(b'[submodule "x"]\npath = vendor/lib one\nurl =\n'
+                     b'[submodule "y"]\npath = vendor/lib one\nurl = private-value\n'
+                     b'[submodule "z"]\npath = old\nurl = ../old\n')
+        rows = self.cli(1, "--check-gitlinks")
+        self.assertEqual({r["rule"] for r in rows},
+                         {"duplicate-module-path", "missing-module-url", "stale-module-path"})
+        self.assertNotIn("private-value", str(rows))
+
+    def test_gitlink_includes_and_repeated_keys(self):
+        self.gitlink()
+        external = self.repo / "external"
+        external.write_bytes(b'[submodule "other"]\npath = unexpected\n')
+        self.modules(b'[include]\npath = "' + external.as_posix().encode() + b'"\n'
+                     b'[submodule "pkg"]\npath = vendor/lib one\npath = old\n'
+                     b'url = ../first\nurl = ../second\n')
+        rows = self.cli(1, "--check-gitlinks")
+        self.assertEqual({r["rule"] for r in rows},
+                         {"multiple-module-paths", "multiple-module-urls", "stale-module-path"})
+
+    def test_gitlink_bytes(self):
+        self.modules(b'[submodule "pkg"]\npath = bad\xff\nurl = ../pkg\n')
+        self.cli(2, "--check-gitlinks")
+        rows = self.cli(1, "--check-gitlinks", "--report-non-utf8")
+        self.assertEqual(rows[0]["path_hex"], "626164ff")
+
     def link(self, name):
         blob = self.git("hash-object", "-w", "--stdin", data=b"real.md")
         self.git("update-index", "-z", "--index-info",

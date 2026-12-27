@@ -52,7 +52,8 @@ def tree_entries(repo, rev):
                 header, path = entry.split(b"\t", 1)
                 if not header.endswith(b" 0"):
                     raise ValueError("resolve index conflicts before scanning")
-                yield header.split(b" ", 1)[0], path
+                mode, oid, _ = header.split()
+                yield mode, path, oid
         return
     raw = subprocess.check_output(["git", "-C", repo, "ls-tree", "-rz",
                                    "--full-tree", "--end-of-options", rev],
@@ -61,22 +62,84 @@ def tree_entries(repo, rev):
     for entry in raw.split(b"\0"):
         if entry:
             header, path = entry.split(b"\t", 1)
-            yield header.split(b" ", 1)[0], path
+            mode, _, oid = header.split()
+            yield mode, path, oid
 
 
 def tree_paths(repo, rev):
-    return [path for mode, path in tree_entries(repo, rev)]
+    return [path for mode, path, oid in tree_entries(repo, rev)]
 
 
 def read_tree(repo, rev):
     return [x.decode("utf8") for x in tree_paths(repo, rev)]
 
 
-def scan(repo, rev, root, report_non_utf8, report_symlinks=False):
+def module_checks(repo, blob, gitlinks, report_non_utf8):
+    sections = {}
+    if blob:
+        # Git config --blob can treat 0xff as EOF. Feed the raw blob via stdin.
+        env = dict(os.environ, GIT_NO_LAZY_FETCH="1")
+        content = subprocess.run(
+            ["git", "-C", repo, "cat-file", "blob", blob.decode("ascii")],
+            capture_output=True, env=env)
+        if content.returncode or b"\0" in content.stdout:
+            raise ValueError("unreadable or binary snapshot .gitmodules")
+        proc = subprocess.run(
+            ["git", "-C", repo, "config", "--no-includes", "--file", "-", "--null", "--list"],
+            input=content.stdout, capture_output=True, env=env)
+        if proc.returncode:
+            raise ValueError("cannot parse snapshot .gitmodules")
+        for entry in proc.stdout.split(b"\0"):
+            key, _, value = entry.partition(b"\n")
+            section, _, field = key.rpartition(b".")
+            if section.startswith(b"submodule."):
+                fields = sections.setdefault(section, {})
+                if field in (b"path", b"url"):
+                    fields.setdefault(field, []).append(value)
+
+    issues = set()
+    declared = set()
+    for fields in sections.values():
+        paths = fields.get(b"path", [])
+        urls = fields.get(b"url", [])
+        if not paths or b"" in paths:
+            issues.add(("missing-module-path", b".gitmodules"))
+        if len(paths) > 1:
+            issues.add(("multiple-module-paths", b".gitmodules"))
+        for path in filter(None, paths):
+            if path in declared:
+                issues.add(("duplicate-module-path", path))
+            declared.add(path)
+            if not urls or not all(url.strip() for url in urls):
+                issues.add(("missing-module-url", path))
+            if len(urls) > 1:
+                issues.add(("multiple-module-urls", path))
+    issues.update(("unmapped-gitlink", p) for p in gitlinks - declared)
+    issues.update(("stale-module-path", p) for p in declared - gitlinks)
+    for rule, raw in sorted(issues):
+        try:
+            yield dict(rule=rule, path=raw.decode("utf8"), other=None)
+        except UnicodeDecodeError:
+            if not report_non_utf8:
+                raise
+            yield dict(rule=rule, path=raw.decode("utf8", "backslashreplace"),
+                       other=None, path_hex=raw.hex())
+
+
+def scan(repo, rev, root, report_non_utf8, report_symlinks=False, check_gitlinks=False):
     paths = []
     invalid = []
     links = []
-    for mode, raw in tree_entries(repo, rev):
+    blob = None
+    gitlinks = set()
+    for mode, raw, oid in tree_entries(repo, rev):
+        if check_gitlinks:
+            if raw == b".gitmodules":
+                if mode not in (b"100644", b"100755"):
+                    raise ValueError(".gitmodules must be a regular file")
+                blob = oid
+            if mode == b"160000":
+                gitlinks.add(raw)
         link = report_symlinks and mode == b"120000"
         try:
             path = raw.decode("utf8")
@@ -91,7 +154,10 @@ def scan(repo, rev, root, report_non_utf8, report_symlinks=False):
         paths.append(path)
         if link:
             links.append(dict(rule="symlink", path=path, other=None))
-    return inspect(paths, root) + invalid + links
+    rows = inspect(paths, root) + invalid + links
+    if check_gitlinks:
+        rows.extend(module_checks(repo, blob, gitlinks, report_non_utf8))
+    return rows
 
 
 def main():
@@ -102,6 +168,8 @@ def main():
     parser.add_argument("--base", help="only report findings absent in this revision")
     parser.add_argument("--root", help="planned Windows checkout folder for legacy length checks")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--check-gitlinks", action="store_true",
+                        help="compare submodule entries with the same snapshot's .gitmodules")
     parser.add_argument("--report-symlinks", action="store_true",
                         help="flag Git links that become plain files with core.symlinks=false")
     parser.add_argument("--report-non-utf8", action="store_true",
@@ -113,7 +181,7 @@ def main():
     if target is None and not args.index:
         target = "HEAD"
     try:
-        options = (args.root, args.report_non_utf8, args.report_symlinks)
+        options = (args.root, args.report_non_utf8, args.report_symlinks, args.check_gitlinks)
         rows = scan(args.repo, target, *options)
         if args.base is not None:
             old = {tuple(x.items()) for x in scan(args.repo, args.base, *options)}
