@@ -31,7 +31,21 @@ def explain_lengths(rows, root):
                        shorten_by=size - allowance, max_prefix_units=allowance)
 
 
-def inspect(paths, root=None, directory_entries=()):
+def alias_key(path):
+    return unicodedata.normalize("NFC", path).casefold()
+
+
+def spelling_changes(before, after):
+    rows = []
+    for key in sorted(before.keys() & after.keys()):
+        old, new = before[key], after[key]
+        # Ambiguous groups are handled by the snapshot alias check.
+        if old and new and old.rsplit("/", 1)[-1] != new.rsplit("/", 1)[-1]:
+            rows.append(dict(rule="spelling-change", path=new, other=old))
+    return rows
+
+
+def inspect(paths, root=None, directory_entries=(), spellings=None):
     seen = {}
     findings = []
     base = root_prefix(root)
@@ -45,7 +59,9 @@ def inspect(paths, root=None, directory_entries=()):
                     checked_dirs.add(prefix)
                     if units(base + prefix) > LIMITS["legacy-directory-length"]:
                         findings.append(("legacy-directory-length", prefix, None))
-            key = unicodedata.normalize("NFC", prefix).casefold()
+            key = alias_key(prefix)
+            if spellings is not None and spellings.setdefault(key, prefix) != prefix:
+                spellings[key] = None
             if key in seen:
                 if prefix != seen[key]:
                     findings.append(("alias", prefix, seen[key]))
@@ -159,7 +175,7 @@ def raw_finding(rule, raw, report_non_utf8):
 
 
 def scan(repo, rev, root, report_non_utf8, report_symlinks=False, check_gitlinks=False,
-         max_component_bytes=None):
+         max_component_bytes=None, spellings=None):
     paths = []
     invalid = []
     links = []
@@ -198,7 +214,7 @@ def scan(repo, rev, root, report_non_utf8, report_symlinks=False, check_gitlinks
             directories.add(path)
         if link:
             links.append(dict(rule="symlink", path=path, other=None))
-    rows = inspect(paths, root, directories) + invalid + links
+    rows = inspect(paths, root, directories, spellings) + invalid + links
     for raw in sorted(oversized):
         row = raw_finding("component-bytes", raw, report_non_utf8)
         row["bytes"] = len(raw.rsplit(b"/", 1)[-1])
@@ -214,6 +230,8 @@ def main():
     parser.add_argument("--index", action="store_true", help="inspect the complete Git index")
     parser.add_argument("-C", "--repo", default=".")
     parser.add_argument("--base", help="only report findings absent in this revision")
+    parser.add_argument("--spelling-changes", action="store_true",
+                        help="report changes of case or Unicode spelling relative to --base")
     parser.add_argument("--root", help="planned Windows checkout folder for legacy length checks")
     parser.add_argument("--explain-length", action="store_true",
                         help="show UTF-16 reduction needed for legacy findings with --root")
@@ -227,6 +245,8 @@ def main():
     parser.add_argument("--report-non-utf8", action="store_true",
                         help="report undecodable paths with exact bytes and check the rest")
     args = parser.parse_args()
+    if args.spelling_changes and args.base is None:
+        parser.error("--spelling-changes requires --base")
     if args.explain_length and not args.root:
         parser.error("--explain-length requires --root")
     if args.max_component_bytes is not None and args.max_component_bytes < 1:
@@ -239,10 +259,13 @@ def main():
     try:
         options = (args.root, args.report_non_utf8, args.report_symlinks, args.check_gitlinks,
                    args.max_component_bytes)
-        rows = scan(args.repo, target, *options)
+        before, after = ({}, {}) if args.spelling_changes else (None, None)
+        rows = scan(args.repo, target, *options, spellings=after)
         if args.base is not None:
-            old = {tuple(x.items()) for x in scan(args.repo, args.base, *options)}
+            old = {tuple(x.items()) for x in scan(args.repo, args.base, *options, spellings=before)}
             rows = [x for x in rows if tuple(x.items()) not in old]
+            if args.spelling_changes:
+                rows.extend(spelling_changes(before, after))
     except subprocess.CalledProcessError as exc:
         print("Cannot read Git tree:", ascii(exc.stderr.decode("utf8", "replace").strip()),
               file=sys.stderr)

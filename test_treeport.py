@@ -8,6 +8,25 @@ from treeport import inspect
 
 
 class Checks(unittest.TestCase):
+    def changes(self, before, after):
+        from treeport import spelling_changes
+        old, new = {}, {}
+        inspect(before, spellings=old)
+        inspect(after, spellings=new)
+        return [(x["other"], x["path"]) for x in spelling_changes(old, new)]
+
+    def test_parent_spelling_only_once(self):
+        self.assertEqual(self.changes(["Docs/a", "Docs/b"], ["docs/a", "docs/c"]),
+                         [("Docs", "docs")])
+
+    def test_nested_and_unicode(self):
+        self.assertEqual(self.changes(["Docs/é"], ["docs/e\u0301"]),
+                         [("Docs", "docs"), ("Docs/é", "docs/e\u0301")])
+
+    def test_no_ambiguous_pair(self):
+        self.assertEqual(self.changes(["A", "a", "x"], ["a", "other"]), [])
+        self.assertEqual(self.changes(["A"], ["A", "a"]), [])
+
     def test_devices(self):
         self.assertEqual(len(inspect(["aux/x","AUX.txt","COM¹.log","lpt9","nul.abc"])), 5)
 
@@ -60,6 +79,13 @@ class Checks(unittest.TestCase):
             def run(*args):
                 return subprocess.run([sys.executable,str(Path(__file__).with_name("treeport.py")),
                                        "-C",repo,"--json",*args],capture_output=True)
+            start, end = tree(b"File"), tree(b"file")
+            self.assertEqual(run(end, "--spelling-changes").returncode, 2)
+            self.assertEqual(run(end, "--base", start).returncode, 0)
+            diff = run(end, "--base", start, "--spelling-changes")
+            self.assertEqual(diff.returncode, 1)
+            self.assertEqual(json.loads(diff.stdout),
+                             [dict(rule="spelling-change", path="file", other="File")])
             old = tree(b"aux")
             limit = "汉" * 85
             bad = limit + "x"

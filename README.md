@@ -140,6 +140,31 @@ is guessed. Name checks skip the entire undecodable path. With
 These findings
 use exit 1 and participate in --base comparisons by exact bytes.
 
+## Catch spelling changes across snapshots
+
+A checkout on a case-insensitive disk can leave a directory named
+Docs even though the new commit spells it docs. We reproduced this
+on Windows with an untracked cache file inside Docs. Both snapshots
+passed the usual alias check and Git showed no tracked changes.
+
+~~~sh
+python treeport.py --base HEAD~1 --spelling-changes HEAD
+python treeport.py --base HEAD --spelling-changes --index --json
+~~~
+
+The optional spelling-change finding shows the new path and the old
+one in other. It compares unique full prefixes after NFC normalization
+and case folding, regardless of file contents or Git rename detection.
+A changed parent appears once. Children appear separately only if their
+own component spelling also changes. No pair is guessed for a prefix
+with multiple spellings in either snapshot. Existing --base filtering
+still applies to the ordinary findings.
+
+Use this as a review signal. A delete and an unrelated addition can
+also match. Check a fresh checkout and any local generated files before
+acting. The check compares Git names and cannot see an unstaged rename
+or measure the actual spelling on disk.
+
 ## Check before committing
 
 Run `python treeport.py -C sample --index` to scan every indexed path
