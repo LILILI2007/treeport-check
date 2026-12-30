@@ -124,23 +124,36 @@ def module_checks(repo, blob, gitlinks, report_non_utf8):
     issues.update(("unmapped-gitlink", p) for p in gitlinks - declared)
     issues.update(("stale-module-path", p) for p in declared - gitlinks)
     for rule, raw in sorted(issues):
-        try:
-            yield dict(rule=rule, path=raw.decode("utf8"), other=None)
-        except UnicodeDecodeError:
-            if not report_non_utf8:
-                raise
-            yield dict(rule=rule, path=raw.decode("utf8", "backslashreplace"),
-                       other=None, path_hex=raw.hex())
+        yield raw_finding(rule, raw, report_non_utf8)
 
 
-def scan(repo, rev, root, report_non_utf8, report_symlinks=False, check_gitlinks=False):
+def raw_finding(rule, raw, report_non_utf8):
+    try:
+        return dict(rule=rule, path=raw.decode("utf8"), other=None)
+    except UnicodeDecodeError:
+        if not report_non_utf8:
+            raise
+        return dict(rule=rule, path=raw.decode("utf8", "backslashreplace"),
+                    other=None, path_hex=raw.hex())
+
+
+def scan(repo, rev, root, report_non_utf8, report_symlinks=False, check_gitlinks=False,
+         max_component_bytes=None):
     paths = []
     invalid = []
     links = []
     blob = None
     gitlinks = set()
     directories = set()
+    oversized = set()
     for mode, raw, oid in tree_entries(repo, rev):
+        if max_component_bytes is not None:
+            offset = 0
+            for part in raw.split(b"/"):
+                offset += len(part)
+                if len(part) > max_component_bytes:
+                    oversized.add(raw[:offset])
+                offset += 1
         if check_gitlinks:
             if raw == b".gitmodules":
                 if mode not in (b"100644", b"100755"):
@@ -165,6 +178,10 @@ def scan(repo, rev, root, report_non_utf8, report_symlinks=False, check_gitlinks
         if link:
             links.append(dict(rule="symlink", path=path, other=None))
     rows = inspect(paths, root, directories) + invalid + links
+    for raw in sorted(oversized):
+        row = raw_finding("component-bytes", raw, report_non_utf8)
+        row["bytes"] = len(raw.rsplit(b"/", 1)[-1])
+        rows.append(row)
     if check_gitlinks:
         rows.extend(module_checks(repo, blob, gitlinks, report_non_utf8))
     return rows
@@ -177,6 +194,8 @@ def main():
     parser.add_argument("-C", "--repo", default=".")
     parser.add_argument("--base", help="only report findings absent in this revision")
     parser.add_argument("--root", help="planned Windows checkout folder for legacy length checks")
+    parser.add_argument("--max-component-bytes", type=int, metavar="N",
+                        help="flag individual Git names longer than N bytes")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--check-gitlinks", action="store_true",
                         help="compare submodule entries with the same snapshot's .gitmodules")
@@ -185,13 +204,16 @@ def main():
     parser.add_argument("--report-non-utf8", action="store_true",
                         help="report undecodable paths with exact bytes and check the rest")
     args = parser.parse_args()
+    if args.max_component_bytes is not None and args.max_component_bytes < 1:
+        parser.error("--max-component-bytes must be positive")
     if args.index and args.revision is not None:
         parser.error("--index cannot be combined with a target revision")
     target = args.revision
     if target is None and not args.index:
         target = "HEAD"
     try:
-        options = (args.root, args.report_non_utf8, args.report_symlinks, args.check_gitlinks)
+        options = (args.root, args.report_non_utf8, args.report_symlinks, args.check_gitlinks,
+                   args.max_component_bytes)
         rows = scan(args.repo, target, *options)
         if args.base is not None:
             old = {tuple(x.items()) for x in scan(args.repo, args.base, *options)}
@@ -210,6 +232,8 @@ def main():
             detail = "vs " + ascii(row["other"]) if row["other"] else ""
             if "path_hex" in row:
                 detail = "hex=" + row["path_hex"]
+            if "bytes" in row:
+                detail = f'{row["bytes"]} bytes ' + detail
             print(row["rule"], ascii(row["path"]), detail)
         print(len(rows), "finding(s)")
     return int(bool(rows))

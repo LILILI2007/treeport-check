@@ -29,6 +29,26 @@ These checks model a fresh checkout with Git for Windows and
 [Git for Windows FAQ](https://github.com/git-for-windows/git-for-windows.github.io/blob/main/content/faq.md)
 for long path support. Other tools can have different limits.
 
+## Check filename byte limits
+
+An 86-character name made of three-byte UTF-8 characters needs 258
+bytes. It can pass the Windows component check and exceed the
+[ext4 limit of 255 bytes](https://docs.kernel.org/filesystems/ext4/directory.html).
+See [StackEdit #1506](https://github.com/benweet/stackedit/issues/1506).
+
+```sh
+python treeport.py -C sample --max-component-bytes 255 --json HEAD
+python treeport.py -C sample --index --max-component-bytes 255 --base HEAD
+```
+
+Supply a positive integer. Each `component-bytes` finding reports the
+path through the offending name and its individual `bytes` count.
+An oversized directory is reported once even with several descendants.
+The check measures raw Git names before decoding or normalization.
+With `--report-non-utf8` it also checks undecodable names. The checkout
+root, separators and parent names do not count toward a child's limit.
+Choose the limit for your destination. Existing Windows checks still run.
+
 ## Find links that may become text files
 
 With [core.symlinks=false](https://git-scm.com/docs/git-config#Documentation/git-config.txt-coresymlinks),

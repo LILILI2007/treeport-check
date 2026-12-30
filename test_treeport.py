@@ -61,6 +61,24 @@ class Checks(unittest.TestCase):
                 return subprocess.run([sys.executable,str(Path(__file__).with_name("treeport.py")),
                                        "-C",repo,"--json",*args],capture_output=True)
             old = tree(b"aux")
+            limit = "汉" * 85
+            bad = limit + "x"
+            args = ("--max-component-bytes", "255")
+            good = tree(limit.encode())
+            over = tree(bad.encode(), limit.encode())
+            self.assertEqual(run(good, *args).returncode, 0)
+            self.assertEqual(run(over, *args, "--base", over).returncode, 0)
+            result = run(over, *args, "--base", good)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(json.loads(result.stdout), [
+                dict(rule="component-bytes", path=bad, other=None, bytes=256)])
+            self.assertEqual(run(good, "--max-component-bytes", "0").returncode, 2)
+            raw = b"abcd\xff"
+            result = run(tree(raw), "--report-non-utf8", "--max-component-bytes", "4")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(json.loads(result.stdout)[1],
+                             dict(rule="component-bytes", path=r"abcd\xff", other=None,
+                                  path_hex=raw.hex(), bytes=5))
             folder = "d" * 243
             module = git("mktree", "-z", data=b"160000 commit " + b"1"*len(blob)
                          + b"\t" + folder.encode() + b"\0").decode()
