@@ -153,6 +153,23 @@ class IndexChecks(unittest.TestCase):
         else:
             return json.loads(result.stdout)
 
+    def test_length_explanation(self):
+        self.cli(2, "--explain-length")
+        self.stage(b"a"*254)
+        opts = ("--root", "C:/😀\\", "--explain-length")
+        row, = self.cli(1, *opts)
+        self.assertEqual(row, dict(rule="legacy-length", path="a"*254, other=None,
+                                   total_units=260, limit_units=259, shorten_by=1,
+                                   max_prefix_units=5))
+        self.assertEqual(self.cli(0, "--root", "C:/x", "--explain-length"), [])
+        self.assertEqual(self.cli(0, *opts, "--base", self.git("write-tree").decode()), [])
+
+    def test_impossible_directory_budget(self):
+        self.stage(b"d"*248 + b"/x")
+        row, = self.cli(1, "--root", "C:/", "--explain-length")
+        self.assertEqual((row["total_units"], row["limit_units"], row["shorten_by"],
+                          row["max_prefix_units"]), (251, 247, 4, -1))
+
     def test_unborn_and_whole_index(self):
         self.assertEqual(self.cli(0), [])
         self.stage(b"Docs/a")

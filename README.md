@@ -29,6 +29,27 @@ These checks model a fresh checkout with Git for Windows and
 [Git for Windows FAQ](https://github.com/git-for-windows/git-for-windows.github.io/blob/main/content/faq.md)
 for long path support. Other tools can have different limits.
 
+## How much shorter should the checkout folder be?
+
+For a [marketplace staging checkout](https://github.com/stablyai/orca/issues/50964)
+or CI workspace, pass the **final** absolute checkout folder, including
+any generated directories. You can scan a clone made with --no-checkout.
+
+```sh
+python treeport.py -C sample --root "C:/build/work/project" --explain-length HEAD
+python treeport.py -C sample --root "C:/p" --explain-length --json HEAD
+```
+
+The [legacy Windows](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)
+checks use 259 UTF-16 units for files and a conservative 247 for directories.
+Length findings gain `total_units`, `limit_units`, `shorten_by` and
+`max_prefix_units`. The prefix includes one final separator. For example,
+a 250-unit relative file path leaves 9 units for the prefix. The smallest
+reported allowance applies across findings. Below 3, even `C:/` cannot fit.
+Shorten tracked names or use long-path-aware tooling. Rerun without
+`--base` to include pre-existing findings. These estimates do not model
+every application's limits or resolve relative segments, links or aliases.
+
 ## Check filename byte limits
 
 An 86-character name made of three-byte UTF-8 characters needs 258

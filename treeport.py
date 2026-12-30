@@ -10,10 +10,31 @@ import unicodedata
 DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])", re.I)
 
 
+LIMITS = {"legacy-length": 259, "legacy-directory-length": 247}
+
+
+def units(value):
+    return len(value.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def root_prefix(root):
+    return root.rstrip("/\\") + "/" if root else ""
+
+
+def explain_lengths(rows, root):
+    size = units(root_prefix(root))
+    for row in rows:
+        limit = LIMITS.get(row["rule"])
+        if limit is not None:
+            allowance = limit - units(row["path"])
+            row.update(total_units=size + limit - allowance, limit_units=limit,
+                       shorten_by=size - allowance, max_prefix_units=allowance)
+
+
 def inspect(paths, root=None, directory_entries=()):
     seen = {}
     findings = []
-    base = root.rstrip("/\\") + "/" if root else ""
+    base = root_prefix(root)
     checked_dirs = set()
     for path in sorted(set(paths)):
         parts = path.split("/")
@@ -22,7 +43,7 @@ def inspect(paths, root=None, directory_entries=()):
             if base and (i < len(parts) - 1 or prefix in directory_entries):
                 if prefix not in checked_dirs:
                     checked_dirs.add(prefix)
-                    if len((base + prefix).encode("utf-16-le", "surrogatepass")) >= 496:
+                    if units(base + prefix) > LIMITS["legacy-directory-length"]:
                         findings.append(("legacy-directory-length", prefix, None))
             key = unicodedata.normalize("NFC", prefix).casefold()
             if key in seen:
@@ -37,9 +58,9 @@ def inspect(paths, root=None, directory_entries=()):
                 findings.append(("trailing", prefix, None))
             if re.search(r'[<>:"\\|?*\x00-\x1f]', name):
                 findings.append(("illegal", prefix, None))
-            if len(name.encode("utf-16-le", "surrogatepass")) > 510:
+            if units(name) > 255:
                 findings.append(("component-length", prefix, None))
-        if base and len((base + path).encode("utf-16-le", "surrogatepass")) >= 520:
+        if base and units(base + path) > LIMITS["legacy-length"]:
             findings.append(("legacy-length", path, None))
     return [dict(rule=r, path=p, other=o) for r,p,o in sorted(set(findings))]
 
@@ -194,6 +215,8 @@ def main():
     parser.add_argument("-C", "--repo", default=".")
     parser.add_argument("--base", help="only report findings absent in this revision")
     parser.add_argument("--root", help="planned Windows checkout folder for legacy length checks")
+    parser.add_argument("--explain-length", action="store_true",
+                        help="show UTF-16 reduction needed for legacy findings with --root")
     parser.add_argument("--max-component-bytes", type=int, metavar="N",
                         help="flag individual Git names longer than N bytes")
     parser.add_argument("--json", action="store_true")
@@ -204,6 +227,8 @@ def main():
     parser.add_argument("--report-non-utf8", action="store_true",
                         help="report undecodable paths with exact bytes and check the rest")
     args = parser.parse_args()
+    if args.explain_length and not args.root:
+        parser.error("--explain-length requires --root")
     if args.max_component_bytes is not None and args.max_component_bytes < 1:
         parser.error("--max-component-bytes must be positive")
     if args.index and args.revision is not None:
@@ -225,6 +250,8 @@ def main():
     except (OSError, ValueError) as exc:
         print("Cannot read Git tree:", ascii(str(exc)), file=sys.stderr)
         return 2
+    if args.explain_length:
+        explain_lengths(rows, args.root)
     if args.json:
         print(json.dumps(rows))
     else:
@@ -234,7 +261,17 @@ def main():
                 detail = "hex=" + row["path_hex"]
             if "bytes" in row:
                 detail = f'{row["bytes"]} bytes ' + detail
+            if "shorten_by" in row:
+                detail = (f'{row["total_units"]}/{row["limit_units"]} UTF-16 units, '
+                          f'shorten by {row["shorten_by"]}')
             print(row["rule"], ascii(row["path"]), detail)
+        budgets = [row["max_prefix_units"] for row in rows if "max_prefix_units" in row]
+        if budgets:
+            if min(budgets) < 3:
+                print("Even a drive root is too long for these findings.")
+            else:
+                print("Maximum checkout prefix including separator for reported findings:",
+                      min(budgets), "UTF-16 units")
         print(len(rows), "finding(s)")
     return int(bool(rows))
 
