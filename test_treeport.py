@@ -3,8 +3,64 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
+import zipfile
 from pathlib import Path
-from treeport import inspect
+from treeport import inspect, scan_zip
+
+
+class ArchiveChecks(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.archive = Path(tmp.name) / "input.zip"
+
+    def rules(self, *names, root=None):
+        with zipfile.ZipFile(self.archive, "w") as z, warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            for name in names:
+                z.writestr(name, b"")
+        return [(row["rule"], row["path"]) for row in scan_zip(self.archive, root)]
+
+    def test_explicit_directory(self):
+        self.assertEqual(self.rules("pkg/readme", "pkg/", "pkg/docs/"), [])
+
+    def test_alias_and_reserved(self):
+        self.assertEqual(self.rules("Docs/aux", "docs/test"),
+                         [("alias", "docs"), ("device", "Docs/aux")])
+
+    def test_duplicates(self):
+        self.assertEqual(self.rules("x", "x", "x"), [("duplicate-entry", "x")])
+
+    def test_file_directory(self):
+        for name in ["x/", "x/y"]:
+            self.assertEqual(self.rules("x", name), [("file-directory", "x")])
+
+    def test_empty_directory_length(self):
+        path = "x" * 245
+        self.assertEqual(self.rules(path + "/", root="C:/"),
+                         [("legacy-directory-length", path)])
+
+    def test_nonportable_structure(self):
+        for name in ["../a", "a//b", "./a", "C:/a", "/a", "a/" * 257]:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.rules(name)
+
+    def test_backslash(self):
+        # Windows zipfile normalizes separators on write.
+        self.rules("a!b")
+        self.archive.write_bytes(self.archive.read_bytes().replace(b"a!b", b"a\\b"))
+        with self.assertRaises(ValueError):
+            scan_zip(self.archive)
+
+    def test_bad_input(self):
+        self.archive.write_bytes(b"bad")
+        for extra in [[], ["--index"], ["--base", "HEAD"], ["HEAD"], ["-C", "."]]:
+            p = subprocess.run([sys.executable, str(Path(__file__).with_name("treeport.py")),
+                                "--zip", self.archive, *extra], capture_output=True)
+            self.assertEqual(p.returncode, 2)
+            self.assertNotIn(b"Traceback", p.stderr)
+            self.assertIn(b"Cannot read ZIP" if not extra else b"--zip cannot", p.stderr)
 
 
 class Checks(unittest.TestCase):

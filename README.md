@@ -29,6 +29,36 @@ These checks model a fresh checkout with Git for Windows and
 [Git for Windows FAQ](https://github.com/git-for-windows/git-for-windows.github.io/blob/main/content/faq.md)
 for long path support. Other tools can have different limits.
 
+## Check a release ZIP before extraction
+
+Packaging can add a long versioned folder or generate two files
+whose names differ only by case. In a local Windows test, extracting
+a.txt and A.txt with Python zipfile left just one file. See the
+[LanguageTool report](https://github.com/languagetool-org/languagetool/issues/1584)
+for an example of the impact on distributed data.
+
+~~~sh
+python treeport.py --zip release.zip --root "C:/work" --explain-length --json
+~~~
+
+Supply the destination folder. The scanner includes all folders
+already inside the ZIP when measuring paths. A legacy-length finding
+is a compatibility estimate. Shorten the destination or archive prefix
+and check again. Rename case aliases in the package before distribution.
+
+This mode uses Python alone and reads central directory names without
+extracting files. It also reports duplicate-entry for repeated member
+names and file-directory for a file used as a directory, including
+implicit parents. Use --root, --explain-length and --json as needed.
+Git options are unavailable.
+
+Use trusted archives that fit in memory. Expect relative names using
+forward slashes, up to 256 components deep. Drive prefixes, backslashes,
+NUL, empty components and dot or dot-dot segments give exit 2. A final
+slash denotes a directory. Names follow Python zipfile decoding.
+Payloads, link targets, permissions and local headers are unchecked.
+Passing this check does not establish extraction safety.
+
 ## How much shorter should the checkout folder be?
 
 For a [marketplace staging checkout](https://github.com/stablyai/orca/issues/50964)

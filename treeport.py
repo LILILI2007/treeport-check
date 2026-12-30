@@ -1,4 +1,4 @@
-"""Inspect Git paths before checkout."""
+"""Inspect Git paths before checkout or ZIP names before extraction."""
 import argparse
 import json
 import os
@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import unicodedata
+import zipfile
 
 DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])", re.I)
 
@@ -224,11 +225,38 @@ def scan(repo, rev, root, report_non_utf8, report_symlinks=False, check_gitlinks
     return rows
 
 
+def scan_zip(filename, root=None):
+    files, folders, entries, duplicates = set(), set(), set(), set()
+    with zipfile.ZipFile(filename) as archive:
+        for info in archive.infolist():
+            name = info.orig_filename
+            directory = name.endswith("/")
+            path = name[:-1] if directory else name
+            parts = path.split("/")
+            if ("\0" in path or "\\" in path or re.match("[a-zA-Z]:", path) or len(parts) > 256
+                    or any(p in ("", ".", "..") for p in parts)):
+                raise ValueError("expected relative slash-separated ZIP names up to 256 levels")
+            if name in entries:
+                duplicates.add(name)
+            entries.add(name)
+            (folders if directory else files).add(path)
+            for i in range(1, len(parts)):
+                folders.add("/".join(parts[:i]))
+    paths = files | {name[:-1] for name in entries if name.endswith("/")}
+    rows = inspect(paths, root, folders)
+    for name in sorted(duplicates):
+        rows.append(dict(rule="duplicate-entry", path=name, other=None))
+    for path in sorted(files & folders):
+        rows.append(dict(rule="file-directory", path=path, other=None))
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("revision", nargs="?")
     parser.add_argument("--index", action="store_true", help="inspect the complete Git index")
-    parser.add_argument("-C", "--repo", default=".")
+    parser.add_argument("-C", "--repo")
+    parser.add_argument("--zip", metavar="ARCHIVE", help="check ZIP names without extracting")
     parser.add_argument("--base", help="only report findings absent in this revision")
     parser.add_argument("--spelling-changes", action="store_true",
                         help="report changes of case or Unicode spelling relative to --base")
@@ -245,6 +273,12 @@ def main():
     parser.add_argument("--report-non-utf8", action="store_true",
                         help="report undecodable paths with exact bytes and check the rest")
     args = parser.parse_args()
+    if args.zip is not None and (args.repo is not None or args.revision is not None
+            or args.base is not None or args.index or args.check_gitlinks or args.report_symlinks
+            or args.report_non_utf8 or args.max_component_bytes is not None):
+        parser.error("--zip cannot be combined with Git options")
+    if args.repo is None:
+        args.repo = "."
     if args.spelling_changes and args.base is None:
         parser.error("--spelling-changes requires --base")
     if args.explain_length and not args.root:
@@ -260,7 +294,10 @@ def main():
         options = (args.root, args.report_non_utf8, args.report_symlinks, args.check_gitlinks,
                    args.max_component_bytes)
         before, after = ({}, {}) if args.spelling_changes else (None, None)
-        rows = scan(args.repo, target, *options, spellings=after)
+        if args.zip is not None:
+            rows = scan_zip(args.zip, args.root)
+        else:
+            rows = scan(args.repo, target, *options, spellings=after)
         if args.base is not None:
             old = {tuple(x.items()) for x in scan(args.repo, args.base, *options, spellings=before)}
             rows = [x for x in rows if tuple(x.items()) not in old]
@@ -270,8 +307,9 @@ def main():
         print("Cannot read Git tree:", ascii(exc.stderr.decode("utf8", "replace").strip()),
               file=sys.stderr)
         return 2
-    except (OSError, ValueError) as exc:
-        print("Cannot read Git tree:", ascii(str(exc)), file=sys.stderr)
+    except (OSError, ValueError, zipfile.BadZipFile, NotImplementedError) as exc:
+        source = "ZIP" if args.zip is not None else "Git tree"
+        print(f"Cannot read {source}:", ascii(str(exc)), file=sys.stderr)
         return 2
     if args.explain_length:
         explain_lengths(rows, args.root)
